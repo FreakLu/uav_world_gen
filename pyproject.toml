@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "uav_world_gen"
+version = "0.1.0"
+description = "Universal procedural 3D world generator for UAV navigation training and closed-loop simulation"
+requires-python = ">=3.8"
+dependencies = [
+    "numpy",
+    "scipy",
+    "ruamel.yaml",
+    "open3d",
+    "opencv-python",
+]
+
+[tool.setuptools.packages.find]
+include = ["uav_world_gen*"]
