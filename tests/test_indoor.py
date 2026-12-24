@@ -153,8 +153,10 @@ class IndoorTest(unittest.TestCase):
         for scene in self.scenes:
             lo, hi = mesh_limits(scene)
             for i, m in enumerate(scene.meshes):
-                self.assertEqual(hits(lo[:i], hi[:i], lo[i], hi[i]).size, 0, m.name)
-                if m.category in ("furniture", "tabletop", "clutter", "wall_cabinet"):
+                collisions = [scene.meshes[j].name for j in hits(lo[:i], hi[:i], lo[i], hi[i])]
+                expected = [m.metadata["seat"]] if "seat" in m.metadata else []
+                self.assertEqual(collisions, expected, m.name)
+                if m.category in ("furniture", "tabletop", "clutter", "wall_cabinet", "people"):
                     xy = (*lo[i, :2], *hi[i, :2])
                     self.assertFalse(aabb_overlaps_2d(xy, scene.keepout_boxes_xy), m.name)
             self.assertEqual(len(scene.rooms), len(scene.seed_points_xyz))
@@ -256,3 +258,28 @@ class IndoorTest(unittest.TestCase):
                 self.assertEqual(counts[mesh.name], 4)
             if mesh.metadata.get("role") == "countertop":
                 self.assertEqual(counts[mesh.name], 6)
+
+    def test_large_density_people_and_reachability(self):
+        path = Path(__file__).resolve().parents[1] / "configs" / "indoor_office_large.yaml"
+        cfg = YAML(typ="safe").load(path)
+        scene = build_indoor_world(cfg, 0)
+        self.assertGreaterEqual(len(scene.rooms), 30)
+        self.assertEqual(scene.metadata["footprint_xy"], (56., 48.))
+        self.assertGreaterEqual(sum(o.kind == "window_slot" for o in scene.openings), 8)
+        self.assertGreaterEqual(sum(o.kind == "high_transom" for o in scene.openings), 6)
+        people = [m for m in scene.meshes if m.category == "people"]
+        self.assertEqual(len({m.metadata["asset_id"] for m in people}), 4)
+        self.assertEqual(sum(m.metadata["role"] == "corridor_person" for m in people), 14)
+        meshes = {m.name: m for m in scene.meshes}
+        for person in people:
+            if "seat" in person.metadata:
+                chair = meshes[person.metadata["seat"]]
+                self.assertEqual(person.metadata["yaw_rad"], chair.metadata["yaw_rad"])
+            a, b = person.vertices.min(0), person.vertices.max(0)
+            self.assertFalse(aabb_overlaps_2d((*a[:2], *b[:2]), scene.keepout_boxes_xy))
+        self.assertAlmostEqual(scene.metadata["asset_count"] /
+                               (scene.metadata["asset_count"] + scene.metadata["unknown_count"]), .8, delta=.01)
+        self.scenes = [scene]
+        self.cfg = cfg
+        self.test_connected_corridors()
+        self.test_flight_paths_after_furnishing()

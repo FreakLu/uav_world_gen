@@ -1,8 +1,8 @@
 """Rectangular partitions in metres. Room bounds exclude the wall thickness."""
 from dataclasses import dataclass, field
+from itertools import combinations
 from random import Random
 from typing import List, Tuple
-from itertools import combinations
 
 from uav_world_gen.core import OpeningMeta, PlacedMesh, RoomMeta, WorldScene
 from uav_world_gen.core.geometry import box_mesh

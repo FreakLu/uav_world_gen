@@ -34,6 +34,12 @@ layout:
 
 # 室内家具与杂物混合比例
 furnishing:
+  density_scale: 1.25
+  people:
+    enabled: true
+    seated_prob: 0.4
+    standing_per_room: [1, 2]
+    corridor_people_count: 6
   real_asset_ratio: 0.80           # 高比例真实精细家具（~80%）
   unknown_clutter_ratio: 0.20      # 随机室内尺度未知几何障碍/多面体（~20%）
   desk_clearance_min: 0.65         # 保证细腿桌底镂空可穿

@@ -51,6 +51,8 @@ class Furnisher:
         self.rng = rng
         self.boxes = [bounds(m) for m in scene.meshes]
         self.real = self.unknown = 0
+        self.density = cfg.get("density_scale", 1.)
+        self.people = cfg.get("people", {})
         real = cfg.get("real_asset_ratio", .8)
         unknown = cfg.get("unknown_clutter_ratio", .2)
         if real <= 0 or unknown < 0:
@@ -75,7 +77,9 @@ class Furnisher:
             if not (a <= x0 and x1 <= c and b <= y0 and y1 <= d and abs(z0 - top) < 1e-6):
                 return False
             mesh.metadata["support"] = support.name
-        if any(overlaps(box, other) for other in self.boxes):
+        seat = mesh.metadata.get("seat")
+        if any(overlaps(box, other) and self.scene.meshes[i].name != seat
+               for i, other in enumerate(self.boxes)):
             return False
         mesh.metadata.update(room_id=room.room_id, role=role)
         self.boxes.append(box)
@@ -100,6 +104,8 @@ class Furnisher:
         else:
             category = "tabletop" if support else "furniture"
             mesh = self.catalog.instantiate(key, name, category, (x, y, z), yaw, scale)
+            if mesh.metadata["asset_category"] == "people":
+                mesh.category = "people"
             # Some offline chair/monitor origins are offset from the AABB center.
             x0, y0, bottom, x1, y1, _ = bounds(mesh)
             mesh.vertices += (x - (x0+x1)/2, y - (y0+y1)/2, z - bottom)
@@ -117,9 +123,10 @@ class Furnisher:
             # The solid returns leave two separate shelves on the room side of the wall.
             sign = 1 if room.center_xy[1] > cy else -1
             for i in range(count):
-                x = cx + (-1 if i % 2 else 1) * (1.28 + .30 * (i // 2))
+                x = cx + (-1 if i % 2 else 1) * (1.23 + .18 * (i // 2))
                 y = cy + sign * self.rng.uniform(.06, .15)
-                self.place(room, self.choose(DRINKS), "drink", x, y, support=table)
+                if not self.place(room, self.choose(DRINKS), "drink", x, y, support=table):
+                    self.place(room, "proc_coffee_mug", "drink", x, y, pi/2, table)
             return
 
         if count and role == "desk":
@@ -161,7 +168,9 @@ class Furnisher:
             raise ValueError("No catalog desk satisfies desk_clearance_min")
         self.along_wall(room, self.choose(SHELVES), "shelf")
         width, depth = room.size_xy
-        cols, rows = max(1, int(width / 2.12)), max(1, int(depth / 1.8))
+        cols = max(1, int(width / max(1.68, 2.12 / self.density**.5)))
+        rows = max(1, int(depth / max(1.78, 2.05 / self.density**.5)))
+        start = len(self.scene.meshes)
         for j in range(rows):
             for i in range(cols):
                 x = room.x_min + width * (i + .5) / cols
@@ -172,6 +181,12 @@ class Furnisher:
                     compact = min(desks, key=lambda k: max(self.catalog.get_entry(k).size_xyz[:2]))
                     shift = .27 if x < room.center_xy[0] else -.27
                     self.workstation(room, compact, x + shift, y)
+        if len(self.scene.meshes) == start:
+            for _ in range(60):
+                x = self.rng.uniform(room.x_min+.76, room.x_max-.76)
+                y = self.rng.uniform(room.y_min+1.22, room.y_max-.40)
+                if self.workstation(room, "proc_workstation_desk", x, y):
+                    break
         self.along_wall(room, "proc_office_trash_bin", "bin")
         self.along_wall(room, "proc_tall_floor_plant", "plant")
 
@@ -179,7 +194,7 @@ class Furnisher:
         desk = self.place(room, key, "desk", x, y, self.parallel(key))
         if not desk:
             return False
-        chair = self.place(room, self.choose(CHAIRS), "desk_chair", x, y - .83, pi/2)
+        chair = self.place(room, self.choose(CHAIRS), "desk_chair", x, y - .91, pi/2)
         if not chair:
             # Treat a workstation as an indivisible desk/chair pair.
             self.scene.meshes.pop()
@@ -187,28 +202,50 @@ class Furnisher:
             self.real -= 1
             return False
         chair.metadata["desk"] = desk.name
-        count = self.rng.randint(*self.cfg.get("tabletop_items_per_desk", (2, 5)))
+        low, high = self.cfg.get("tabletop_items_per_desk", (2, 5))
+        count = min(high, round(self.rng.randint(low, high) * self.density**.5))
         self.tabletop(room, desk, count, "desk")
         return True
 
-    def meeting(self, room):
+    def centers(self, room):
         x, y = room.center_xy
+        width, length = room.size_xy
+        nx = 2 if width >= 8.6 and self.density > 1.2 else 1
+        ny = 2 if length >= 7.2 and self.density > 1.2 else 1
+        for i in range(nx):
+            for j in range(ny):
+                yield x + width*((i+.5)/nx-.5), y + length*((j+.5)/ny-.5)
+
+    def meeting(self, room):
+        for x, y in self.centers(room):
+            self.conference_table(room, x, y)
+        self.along_wall(room, self.choose(SHELVES), "shelf")
+        self.along_wall(room, "proc_tall_floor_plant", "plant")
+
+    def conference_table(self, room, x, y):
         key = "dining_table" if "dining_table" in self.ids else "proc_workstation_desk"
         table = self.place(room, key, "meeting_table", x, y, self.parallel(key), scale=1.1)
+        if not table:
+            for dx, dy in ((0, 1.), (0, -1.), (.9, 0), (-.9, 0)):
+                table = self.place(room, key, "meeting_table", x+dx, y+dy, self.parallel(key))
+                if table:
+                    x, y = x+dx, y+dy
+                    break
         if table:
             x0, y0, _, x1, y1, _ = bounds(table)
             for side in (-1, 1):
                 for dx in (-.52, .52):
                     self.place(room, self.choose(CHAIRS), "chair", x + dx,
-                               y + side * ((y1-y0)/2 + .38), -side*pi/2)
-                self.place(room, self.choose(CHAIRS), "chair", x + side * ((x1-x0)/2 + .4),
+                               y + side * ((y1-y0)/2 + .47), -side*pi/2)
+                self.place(room, self.choose(CHAIRS), "chair", x + side * ((x1-x0)/2 + .47),
                            y, pi if side > 0 else 0.)
-            self.tabletop(room, table, 5, "meeting")
-        self.along_wall(room, self.choose(SHELVES), "shelf")
-        self.along_wall(room, "proc_tall_floor_plant", "plant")
+            self.tabletop(room, table, round(5*self.density), "meeting")
 
     def lounge(self, room):
-        x, y = room.center_xy
+        for x, y in self.centers(room):
+            self.seating_area(room, x, y)
+
+    def seating_area(self, room, x, y):
         sofa = self.choose(("Sofa_01", "sofa_02", "sofa_03", "proc_fallback_sofa"))
         # Mirror the seating group if a doorway approach occupies the west side.
         for side in (-1, 1):
@@ -256,13 +293,61 @@ class Furnisher:
         self.along_wall(room, "proc_tall_floor_plant", "plant")
 
     def storage(self, room):
-        for _ in range(6):
-            self.along_wall(room, self.choose(SHELVES), "shelf")
+        self.along_wall(room, self.choose(SHELVES), "shelf")
         crates = [k for k in ("cardboard_box_01", "plastic_crate_02") if k in self.ids]
         x, y = room.center_xy
-        for dx in (-1.85, -.98, .98, 1.85):
-            for dy in (-.42, .42):
+        for dx in (-1.85, -.98, .98, 1.85, 0.):
+            for dy in np.linspace(-.84, .84, 3) if self.density > 1.3 else (-.42, .42, 0.):
                 self.place(room, self.rng.choice(crates or ["crate"]), "crate", x + dx, y + dy)
+
+        if min(room.size_xy) < 3.5:
+            for _ in range(25):
+                cx = self.rng.uniform(room.x_min+.3, room.x_max-.3)
+                cy = self.rng.uniform(room.y_min+.3, room.y_max-.3)
+                if self.place(room, self.rng.choice(crates or ["crate"]), "crate", cx, cy):
+                    break
+        for _ in range(round(5*self.density)):
+            self.along_wall(room, self.choose(SHELVES), "shelf")
+
+    def populate(self):
+        rooms = {r.room_id: r for r in self.scene.rooms}
+        for chair in list(self.scene.meshes):
+            if chair.metadata.get("role") not in ("chair", "desk_chair"):
+                continue
+            if self.rng.random() >= self.people.get("seated_prob", .4):
+                continue
+            yaw = chair.metadata["yaw_rad"]
+            center = (chair.vertices.min(0) + chair.vertices.max(0)) / 2
+            # The normalized model's hip anchor is 14 cm behind its XY midpoint.
+            origin = (center[0]+.14*np.cos(yaw), center[1]+.14*np.sin(yaw), 0.)
+            person = self.catalog.instantiate("proc_human_seated", f"seated_{len(self.boxes)}",
+                                              "people", origin, yaw, extra_metadata={"seat": chair.name})
+            self.accept(rooms[chair.metadata["room_id"]], person, "seated")
+
+        standing = ("proc_human_standing_a", "proc_human_standing_b")
+        wide = []
+        for room in rooms.values():
+            if room.kind.startswith("corridor"):
+                if room.kind == "corridor_wide":
+                    wide.append(room)
+                continue
+            count = self.rng.randint(*self.people.get("standing_per_room", (1, 2)))
+            for _ in range(count):
+                for _ in range(50):
+                    x = self.rng.uniform(room.x_min+.38, room.x_max-.38)
+                    y = self.rng.uniform(room.y_min+.38, room.y_max-.38)
+                    yaw = np.arctan2(room.center_xy[1]-y, room.center_xy[0]-x)
+                    if self.place(room, self.choose(standing), "standing", x, y, float(yaw)):
+                        break
+        # Only the shoulder of a wide lane is eligible. The reserved 95 cm strip stays clear.
+        for i in range(self.people.get("corridor_people_count", 6)):
+            for _ in range(100):
+                room = self.rng.choice(wide)
+                x = self.rng.uniform(room.x_min+.5, room.x_max-.5)
+                y = self.rng.choice((room.y_min+.33, room.y_max-.33))
+                key = self.choose(standing) if i % 3 == 0 else "proc_human_walking"
+                if self.place(room, key, "corridor_person", x, y, self.rng.choice((0., pi))):
+                    break
 
     def floor_clutter(self):
         rooms = [r for r in self.scene.rooms if not r.kind.startswith("corridor")]
@@ -287,13 +372,33 @@ class Furnisher:
                     y = self.rng.choice((room.y_min + .34, room.y_max - .34))
             self.place(room, "unknown", "floor_clutter", x, y)
 
-    def seed_point(self, room: RoomMeta):
+    def flight_component(self):
+        """Flood the inflated horizontal slice once. Reject free but isolated seed pockets."""
+        width, length = self.scene.metadata["footprint_xy"]
+        clear = np.ones((round(width*10)+1, round(length*10)+1), dtype=bool)
+        for x, y, z, a, b, c in self.boxes:
+            if z < 1.68 and c > 1.12:
+                i, j = np.maximum(0, np.ceil([(x-.28)*10, (y-.28)*10]).astype(int))
+                clear[i:int((a+.28)*10)+1, j:int((b+.28)*10)+1] = False
+        start = next(r for r in self.scene.rooms if r.kind == "corridor_wide")
+        pending = [tuple(round(v*10) for v in start.center_xy)]
+        reachable = np.zeros_like(clear)
+        while pending:
+            i, j = pending.pop()
+            if clear[i, j] and not reachable[i, j]:
+                reachable[i, j] = True
+                pending.extend([(i-1, j), (i+1, j), (i, j-1), (i, j+1)])
+        return reachable
+
+    def seed_point(self, room: RoomMeta, reachable):
         """Reserve a 0.3 m envelope on all axes, using the same bounds as placement."""
         x, y = room.center_xy
-        for i in range(100):
+        for i in range(500):
             if i:
                 x = self.rng.uniform(room.x_min + .31, room.x_max - .31)
                 y = self.rng.uniform(room.y_min + .31, room.y_max - .31)
+            if not reachable[round(x*10), round(y*10)]:
+                continue
             box = (x-.3, y-.3, 1.1, x+.3, y+.3, 1.7)
             if not any(overlaps(box, b) for b in self.boxes):
                 self.scene.seed_points_xyz.append((x, y, 1.4))
@@ -306,7 +411,15 @@ class Furnisher:
         for room in self.scene.rooms:
             if room.kind in builders:
                 builders[room.kind](room)
+        if self.people.get("enabled", True):
+            self.populate()
         self.floor_clutter()
+        reachable = self.flight_component()
         for room in self.scene.rooms:
-            self.seed_point(room)
+            self.seed_point(room, reachable)
         self.scene.metadata.update(asset_count=self.real, unknown_count=self.unknown)
+        self.scene.metadata["people"] = [
+            dict(name=m.name, asset_id=m.metadata["asset_id"], role=m.metadata["role"],
+                 room_id=m.metadata["room_id"], xy=((m.vertices.min(0)+m.vertices.max(0))[:2]/2).tolist())
+            for m in self.scene.meshes if m.category == "people"
+        ]
