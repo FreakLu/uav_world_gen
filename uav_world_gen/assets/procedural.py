@@ -183,6 +183,111 @@ def make_office_trash_bin() -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     return _merge_parts(parts)
 
 
+def make_human_standing(
+    height: float = 1.72,
+    shirt_rgb: Tuple[float, float, float] = (0.26, 0.42, 0.62),
+    pants_rgb: Tuple[float, float, float] = (0.20, 0.22, 0.26),
+    holding_tablet: bool = False,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Articulated low-poly standing office worker facing +X (NWU metres, z_min=0)."""
+    s = height / 1.72
+    skin = (0.85, 0.70, 0.58)
+    hair = (0.18, 0.14, 0.12)
+    shoe = (0.14, 0.13, 0.12)
+    parts: List[Part] = []
+    # Shoes & legs
+    for sy in (-0.095, 0.095):
+        parts.append((*box_mesh(-0.06 * s, (sy - 0.045) * s, 0.0, 0.12 * s, (sy + 0.045) * s, 0.07 * s), shoe))
+        parts.append((*prism_mesh(10, 0.052 * s, 0.40 * s, (0.0, sy * s), 0.07 * s), pants_rgb))
+        parts.append((*prism_mesh(10, 0.064 * s, 0.40 * s, (0.0, sy * s), 0.45 * s), pants_rgb))
+    # Pelvis & torso
+    parts.append((*box_mesh(-0.10 * s, -0.16 * s, 0.82 * s, 0.10 * s, 0.16 * s, 0.96 * s), pants_rgb))
+    parts.append((*box_mesh(-0.11 * s, -0.19 * s, 0.96 * s, 0.11 * s, 0.19 * s, 1.43 * s), shirt_rgb))
+    # Neck, head, hair
+    parts.append((*prism_mesh(10, 0.045 * s, 0.08 * s, (0.0, 0.0), 1.43 * s), skin))
+    parts.append((*prism_mesh(12, 0.098 * s, 0.19 * s, (0.0, 0.0), 1.50 * s), skin))
+    parts.append((*prism_mesh(12, 0.102 * s, 0.06 * s, (-0.01 * s, 0.0), 1.66 * s), hair))
+    # Arms
+    for sy in (-0.235, 0.235):
+        parts.append((*prism_mesh(8, 0.044 * s, 0.28 * s, (0.0, sy * s), 1.13 * s), shirt_rgb))
+        if holding_tablet and sy > 0:
+            # Forearm bent forward holding tablet
+            parts.append((*box_mesh(-0.03 * s, (sy - 0.04) * s, 1.07 * s, 0.25 * s, (sy + 0.04) * s, 1.15 * s), skin))
+        else:
+            parts.append((*prism_mesh(8, 0.036 * s, 0.27 * s, (0.02 * s, sy * s), 0.86 * s), skin))
+    if holding_tablet:
+        parts.append((*box_mesh(0.20 * s, -0.05 * s, 1.08 * s, 0.30 * s, 0.18 * s, 1.26 * s), (0.22, 0.25, 0.30)))
+    return _merge_parts(parts)
+
+
+def make_human_walking() -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Mid-stride walking office figure facing +X for corridors & open areas."""
+    shirt = (0.64, 0.34, 0.26)
+    pants = (0.22, 0.26, 0.32)
+    skin = (0.84, 0.69, 0.56)
+    hair = (0.20, 0.15, 0.11)
+    shoe = (0.15, 0.15, 0.16)
+    parts: List[Part] = [
+        # Front stride leg (+Y left forward)
+        (*box_mesh(0.14, 0.05, 0.0, 0.32, 0.14, 0.07), shoe),
+        (*prism_mesh(10, 0.052, 0.40, (0.18, 0.095), 0.07), pants),
+        (*prism_mesh(10, 0.064, 0.42, (0.09, 0.095), 0.44), pants),
+        # Back stride leg (-Y right back)
+        (*box_mesh(-0.28, -0.14, 0.0, -0.10, -0.05, 0.07), shoe),
+        (*prism_mesh(10, 0.052, 0.40, (-0.18, -0.095), 0.07), pants),
+        (*prism_mesh(10, 0.064, 0.42, (-0.09, -0.095), 0.44), pants),
+        # Pelvis & torso
+        (*box_mesh(-0.10, -0.16, 0.82, 0.10, 0.16, 0.96), pants),
+        (*box_mesh(-0.11, -0.19, 0.96, 0.11, 0.19, 1.44), shirt),
+        # Neck, head, hair
+        (*prism_mesh(10, 0.045, 0.08, (0.0, 0.0), 1.44), skin),
+        (*prism_mesh(12, 0.098, 0.19, (0.0, 0.0), 1.51), skin),
+        (*prism_mesh(12, 0.102, 0.06, (-0.01, 0.0), 1.67), hair),
+        # Swinging arms (right forward, left back)
+        (*prism_mesh(8, 0.044, 0.28, (0.06, -0.235), 1.14), shirt),
+        (*prism_mesh(8, 0.036, 0.26, (0.14, -0.235), 0.89), skin),
+        (*prism_mesh(8, 0.044, 0.28, (-0.06, 0.235), 1.14), shirt),
+        (*prism_mesh(8, 0.036, 0.26, (-0.12, 0.235), 0.89), skin),
+    ]
+    return _merge_parts(parts)
+
+
+def make_human_seated() -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Seated office worker facing +X (seat hips around z=0.47m, feet at z=0)."""
+    shirt = (0.28, 0.48, 0.40)
+    pants = (0.19, 0.21, 0.25)
+    skin = (0.86, 0.71, 0.59)
+    hair = (0.16, 0.13, 0.11)
+    shoe = (0.14, 0.14, 0.15)
+    parts: List[Part] = []
+    for sy in (-0.095, 0.095):
+        # Feet & lower legs vertical in front (+X)
+        parts.append((*box_mesh(0.24, sy - 0.045, 0.0, 0.42, sy + 0.045, 0.07), shoe))
+        parts.append((*prism_mesh(10, 0.050, 0.42, (0.30, sy), 0.07), pants))
+        # Horizontal thighs from hips to knees
+        parts.append((*box_mesh(-0.08, sy - 0.065, 0.46, 0.34, sy + 0.065, 0.58), pants))
+    # Hips & upright torso
+    parts.append((*box_mesh(-0.14, -0.17, 0.46, 0.06, 0.17, 0.60), pants))
+    parts.append((*box_mesh(-0.14, -0.185, 0.60, 0.06, 0.185, 1.03), shirt))
+    # Neck, head, hair
+    parts.append((*prism_mesh(10, 0.044, 0.07, (-0.03, 0.0), 1.03), skin))
+    parts.append((*prism_mesh(12, 0.095, 0.185, (-0.02, 0.0), 1.09), skin))
+    parts.append((*prism_mesh(12, 0.099, 0.055, (-0.03, 0.0), 1.245), hair))
+    # Arms resting forward toward desk keyboard
+    for sy in (-0.225, 0.225):
+        parts.append((*prism_mesh(8, 0.042, 0.25, (-0.02, sy), 0.76), shirt))
+        parts.append((*box_mesh(-0.02, sy - 0.036, 0.73, 0.28, sy + 0.036, 0.80), skin))
+    return _merge_parts(parts)
+
+
+def make_human_standing_a() -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    return make_human_standing(height=1.73, shirt_rgb=(0.25, 0.42, 0.64), pants_rgb=(0.20, 0.22, 0.26), holding_tablet=False)
+
+
+def make_human_standing_b() -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    return make_human_standing(height=1.64, shirt_rgb=(0.56, 0.36, 0.52), pants_rgb=(0.24, 0.24, 0.27), holding_tablet=True)
+
+
 def make_procedural_sofa() -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Offline fallback 2-seat lounge sofa."""
     fabric = (0.38, 0.44, 0.50)
@@ -268,6 +373,34 @@ PROCEDURAL_SPECS: List[Dict] = [
         "subkind": "trash_bin",
         "tags": ["office", "bin", "procedural"],
         "builder": make_office_trash_bin,
+    },
+    {
+        "asset_id": "proc_human_standing_a",
+        "category": "people",
+        "subkind": "standing",
+        "tags": ["person", "standing", "corridor", "office", "lounge", "procedural"],
+        "builder": make_human_standing_a,
+    },
+    {
+        "asset_id": "proc_human_standing_b",
+        "category": "people",
+        "subkind": "standing",
+        "tags": ["person", "standing", "bar", "lounge", "office", "procedural"],
+        "builder": make_human_standing_b,
+    },
+    {
+        "asset_id": "proc_human_walking",
+        "category": "people",
+        "subkind": "walking",
+        "tags": ["person", "walking", "corridor", "procedural"],
+        "builder": make_human_walking,
+    },
+    {
+        "asset_id": "proc_human_seated",
+        "category": "people",
+        "subkind": "seated",
+        "tags": ["person", "seated", "office", "meeting", "procedural"],
+        "builder": make_human_seated,
     },
 ]
 

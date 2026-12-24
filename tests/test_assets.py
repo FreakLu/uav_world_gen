@@ -35,7 +35,7 @@ class AssetsTest(unittest.TestCase):
 
     def test_offline_catalog_and_glb_export(self) -> None:
         cat = AssetCatalog(assets_dir=Path("/nonexistent_uav_assets_dir"))
-        for req in ("desks", "chairs", "sofas", "cabinets", "tabletop", "decor"):
+        for req in ("desks", "chairs", "sofas", "cabinets", "tabletop", "decor", "people"):
             self.assertGreater(len(cat.entries(req)), 0, f"missing fallback for {req}")
 
         desk_id = cat.entries("desks")[0].asset_id

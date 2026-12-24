@@ -37,7 +37,11 @@ class AssetCatalog:
         loaded_from_disk = False
         if self.assets_dir is not None:
             catalog_path = self.assets_dir / "catalog.json"
-            if catalog_path.exists():
+            try:
+                has_catalog = catalog_path.exists()
+            except OSError:
+                has_catalog = False
+            if has_catalog:
                 payload = json.loads(catalog_path.read_text(encoding="utf-8"))
                 for rec in payload.get("assets", []):
                     npz_path = self.assets_dir / rec["path"]
