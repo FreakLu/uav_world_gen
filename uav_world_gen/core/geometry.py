@@ -6,9 +6,9 @@ import numpy as np
 # Engine basis conversions to Right-Handed NWU (+X forward, +Y left, +Z up, metres)
 ENGINE_BASES = {
     "nwu": np.eye(3, dtype=np.float64),
-    "gltf": np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float64),  # RH Y-Up (+Z fwd) -> NWU
-    "unity": np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float64),  # LH Y-Up -> NWU
-    "ue5": np.diag([0.01, -0.01, 0.01]).astype(np.float64),  # LH Z-Up cm -> NWU m
+    "gltf": np.array([[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float64),  # RH Y-Up (+Z fwd, +X left) -> NWU (det=+1)
+    "unity": np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float64),  # LH Y-Up -> NWU (flip winding)
+    "ue5": np.diag([0.01, -0.01, 0.01]).astype(np.float64),  # LH Z-Up cm -> NWU m (flip winding)
 }
 
 

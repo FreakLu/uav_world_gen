@@ -1,0 +1,180 @@
+# Curated CC0 3D Furniture & Indoor Prop Manifest (Poly Haven API)
+# Every model is normalized to Right-Handed NWU metres (z_min=0, centered XY).
+# target_height_m uniformly scales the mesh to realistic indoor dimensions.
+
+polyhaven_resolution: "1k"
+max_triangles_per_asset: 6500
+
+assets:
+  # ---- DESKS & TABLES (thin legs + open under-table space prioritized) ----
+  - id: metal_office_desk
+    category: desks
+    subkind: office_desk
+    target_height_m: 0.76
+    under_clearance_z: 0.68
+    tags: [office, desk, metal, legs]
+
+  - id: dining_table
+    category: desks
+    subkind: conference_table
+    target_height_m: 0.76
+    under_clearance_z: 0.68
+    tags: [meeting, dining, table, four_legs]
+
+  - id: wooden_table_02
+    category: desks
+    subkind: wood_desk
+    target_height_m: 0.75
+    under_clearance_z: 0.68
+    tags: [office, wood, table, four_legs]
+
+  - id: modern_coffee_table_01
+    category: desks
+    subkind: coffee_table
+    target_height_m: 0.42
+    under_clearance_z: 0.34
+    tags: [lounge, coffee_table, low]
+
+  - id: round_wooden_table_02
+    category: desks
+    subkind: round_table
+    target_height_m: 0.74
+    under_clearance_z: 0.66
+    tags: [lounge, bar, round_table]
+
+  # ---- CHAIRS (multiple distinct styles: dining, tubular, lounge, bar stools) ----
+  - id: dining_chair_02
+    category: chairs
+    subkind: dining_chair
+    target_height_m: 0.90
+    tags: [dining, four_legs, wood]
+
+  - id: SchoolChair_01
+    category: chairs
+    subkind: tubular_chair
+    target_height_m: 0.84
+    tags: [office, four_legs, metal]
+
+  - id: modern_arm_chair_01
+    category: chairs
+    subkind: armchair
+    target_height_m: 0.86
+    tags: [lounge, office, armchair]
+
+  - id: bar_chair_round_01
+    category: chairs
+    subkind: bar_stool
+    target_height_m: 0.74
+    tags: [bar, stool, high]
+
+  - id: metal_stool_01
+    category: chairs
+    subkind: metal_stool
+    target_height_m: 0.74
+    tags: [bar, stool, metal]
+
+  # ---- SOFAS ----
+  - id: Sofa_01
+    category: sofas
+    subkind: sofa_2seat
+    target_height_m: 0.80
+    tags: [lounge, sofa]
+
+  - id: sofa_02
+    category: sofas
+    subkind: sofa_modern
+    target_height_m: 0.76
+    tags: [lounge, sofa, modern]
+
+  - id: sofa_03
+    category: sofas
+    subkind: sofa_3seat
+    target_height_m: 0.86
+    tags: [lounge, sofa, large]
+
+  # ---- CABINETS & SHELVES ----
+  - id: steel_frame_shelves_01
+    category: cabinets
+    subkind: open_rack
+    target_height_m: 2.00
+    tags: [storage, open_shelf, metal]
+
+  - id: wooden_display_shelves_01
+    category: cabinets
+    subkind: display_shelf
+    target_height_m: 1.58
+    tags: [office, lounge, open_shelf, wood]
+
+  - id: wooden_bookshelf_worn
+    category: cabinets
+    subkind: bookshelf
+    target_height_m: 1.92
+    tags: [office, bookshelf, wood]
+
+  - id: modern_wooden_cabinet
+    category: cabinets
+    subkind: low_cabinet
+    target_height_m: 0.72
+    tags: [office, lounge, credenza]
+
+  # ---- TABLETOP & BAR COUNTER ITEMS ----
+  - id: classic_laptop
+    category: tabletop
+    subkind: laptop
+    target_height_m: 0.24
+    tags: [desk, computer, laptop]
+
+  - id: desk_lamp_arm_01
+    category: tabletop
+    subkind: desk_lamp
+    target_height_m: 0.44
+    tags: [desk, lamp]
+
+  - id: potted_plant_04
+    category: tabletop
+    subkind: small_plant
+    target_height_m: 0.24
+    tags: [desk, bar, plant]
+
+  - id: ceramic_vase_03
+    category: tabletop
+    subkind: vase_bottle
+    target_height_m: 0.24
+    tags: [bar, desk, bottle]
+
+  - id: multi_cleaner_bottle
+    category: tabletop
+    subkind: bottle
+    target_height_m: 0.22
+    tags: [bar, desk, bottle]
+
+  - id: stationery_supplies
+    category: tabletop
+    subkind: stationery
+    target_height_m: 0.14
+    tags: [desk, office]
+
+  # ---- FLOOR DECOR & STORAGE PROPS ----
+  - id: planter_box_03
+    category: decor
+    subkind: planter
+    target_height_m: 0.72
+    tags: [lounge, corridor, plant]
+
+  - id: cardboard_box_01
+    category: decor
+    subkind: cardboard_box
+    target_height_m: 0.34
+    tags: [storage, box]
+
+  - id: plastic_crate_02
+    category: decor
+    subkind: storage_crate
+    target_height_m: 0.28
+    tags: [storage, crate]
+
+  - id: WetFloorSign_01
+    category: decor
+    subkind: floor_sign
+    target_height_m: 0.62
+    tags: [corridor, sign]

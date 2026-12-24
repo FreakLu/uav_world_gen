@@ -1,1 +1,3 @@
-"""External CC0 3D asset fetching and categorized catalog loading."""
+from uav_world_gen.assets.catalog import AssetCatalog
+
+__all__ = ["AssetCatalog"]
