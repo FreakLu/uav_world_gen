@@ -1,11 +1,14 @@
 """YOPO poses use camera forward/left/up axes in NWU. PNGs store axial depth in mm."""
 import csv
 import json
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
 
 from uav_world_gen.core import WorldScene
+
+from .sampling import Pose, quotas, targeted
 
 
 def build_raycast_scene(scene):
@@ -67,7 +70,22 @@ def _sample_positions(scene, rays, settings, rng):
     raise ValueError(f"Only {len(accepted)} safe camera positions found for {count} frames")
 
 
-def _write_depths(directory, index, rays, positions, camera, rng):
+def sample_poses(scene, rays, settings, rng):
+    poses = []
+    for kind, count in quotas(settings).items():
+        if not count:
+            continue
+        if kind == "general_free":
+            positions = _sample_positions(scene, rays, dict(settings, samples=count), rng)
+            poses.extend(Pose(kind, point, rng.uniform(-np.pi, np.pi), rng.uniform(-.23, .23),
+                              float(dist)) for point, dist in positions)
+        else:
+            poses.extend(targeted(scene, rays, settings, rng, kind, count))
+    rng.shuffle(poses)
+    return poses
+
+
+def _write_depths(directory, index, rays, positions, camera):
     from PIL import Image
     from scipy.spatial.transform import Rotation
 
@@ -83,8 +101,9 @@ def _write_depths(directory, index, rays, positions, camera, rng):
     with (directory / f"pose-{index}.csv").open("w", newline="") as handle:
         writer = csv.writer(handle)
         writer.writerow(("px", "py", "pz", "qw", "qx", "qy", "qz"))
-        for i, (position, _) in enumerate(positions):
-            rot = Rotation.from_euler("ZY", [rng.uniform(-np.pi, np.pi), rng.uniform(-.23, .23)])
+        for i, pose in enumerate(positions):
+            position = pose.position
+            rot = Rotation.from_euler("ZY", [pose.yaw, pose.pitch])
             qx, qy, qz, qw = rot.as_quat()
             writer.writerow((*position, qw, qx, qy, qz))
             batch[:, :, :3] = position
@@ -141,16 +160,29 @@ def export_yopo_dataset(scene: WorldScene, directory: Path, cfg: dict) -> dict:
     frames.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(scene.seed)
     rays = build_raycast_scene(scene)
-    positions = _sample_positions(scene, rays, settings, rng)
+    positions = sample_poses(scene, rays, settings, rng)
     cloud = _surface_cloud(scene, voxel)
-    if not o3d.io.write_point_cloud(str(directory / f"pointcloud-{index}.ply"), cloud):
+    path = directory / f"pointcloud-{index}.ply"
+    compact = settings.get("compact_xyz_ply", False)
+    if compact:
+        header = ("ply\nformat binary_little_endian 1.0\n"
+                  f"element vertex {len(cloud.points)}\n"
+                  "property float x\nproperty float y\nproperty float z\nend_header\n")
+        with path.open("wb") as f:
+            f.write(header.encode("ascii"))
+            np.asarray(cloud.points, dtype="<f4").tofile(f)
+    elif not o3d.io.write_point_cloud(str(path), cloud):
         raise OSError("Failed to write point cloud")
-    _write_depths(directory, index, rays, positions, camera, rng)
+    _write_depths(directory, index, rays, positions, camera)
     errors = check_alignment(directory, index, camera)
     median = float(np.median(errors))
     report = dict(seed=scene.seed, index=index, samples=len(positions), camera=camera, depth_unit="mm",
                   voxel_size=voxel, points=len(cloud.points), pixels_checked=len(errors),
-                  min_clearance_m=float(min(d for _, d in positions)), median_error_m=median,
+                  min_clearance_m=min(p.clearance for p in positions), median_error_m=median,
+                  sampling_counts=Counter(p.kind for p in positions), compact_xyz_ply=compact,
+                  ply_bytes=path.stat().st_size,
+                  frames=[dict(kind=p.kind, target=p.target, xyz=p.position.tolist(),
+                               clearance_m=p.clearance) for p in positions],
                   median_error_mm=1000 * median, passed=median < .03)
     (directory / "export_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     if not report["passed"]:

@@ -42,6 +42,10 @@ def round_fallback(name, role, x, y):
                       metadata={"source": "procedural", "asset_id": "proc_" + role})
 
 
+class UnreachableRoom(ValueError):
+    """A populated layout has no clearance-preserving route to a room."""
+
+
 class Furnisher:
     def __init__(self, scene: WorldScene, catalog: AssetCatalog, cfg: dict, rng: Random):
         self.scene = scene
@@ -403,7 +407,7 @@ class Furnisher:
             if not any(overlaps(box, b) for b in self.boxes):
                 self.scene.seed_points_xyz.append((x, y, 1.4))
                 return
-        raise ValueError(f"No free seed point in {room.room_id}")
+        raise UnreachableRoom(f"No free seed point in {room.room_id}")
 
     def run(self) -> None:
         builders = {"office_open": self.office, "meeting": self.meeting, "lounge": self.lounge,

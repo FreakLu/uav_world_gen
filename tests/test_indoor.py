@@ -237,9 +237,10 @@ class IndoorTest(unittest.TestCase):
         layout = dict(self.cfg["layout"], doorway={"open_leaf_prob": 0},
                       ceiling_fixtures={"enabled": False}, wall_cabinets={"enabled": False},
                       bar_pass_through={"enabled": False}, wall_openings={"enabled": False})
-        furnishing = dict(self.cfg["furnishing"], unknown_clutter_ratio=0, real_asset_ratio=1)
+        furnishing = dict(self.cfg["furnishing"], unknown_clutter_ratio=0, real_asset_ratio=1,
+                          people={"enabled": False})
         scene = build_indoor_world(dict(self.cfg, layout=layout, furnishing=furnishing), 1)
-        excluded = {"bar", "ceiling_fixture", "wall_cabinet", "door_leaf", "clutter"}
+        excluded = {"people", "bar", "ceiling_fixture", "wall_cabinet", "door_leaf", "clutter"}
         self.assertFalse(excluded & {m.category for m in scene.meshes})
         self.assertTrue(all(o.kind in ("passage", "doorway") for o in scene.openings))
 
@@ -277,9 +278,24 @@ class IndoorTest(unittest.TestCase):
                 self.assertEqual(person.metadata["yaw_rad"], chair.metadata["yaw_rad"])
             a, b = person.vertices.min(0), person.vertices.max(0)
             self.assertFalse(aabb_overlaps_2d((*a[:2], *b[:2]), scene.keepout_boxes_xy))
-        self.assertAlmostEqual(scene.metadata["asset_count"] /
-                               (scene.metadata["asset_count"] + scene.metadata["unknown_count"]), .8, delta=.01)
+        total = scene.metadata["asset_count"] + scene.metadata["unknown_count"]
+        self.assertAlmostEqual(scene.metadata["asset_count"] / total, .8, delta=.01)
         self.scenes = [scene]
         self.cfg = cfg
         self.test_connected_corridors()
         self.test_flight_paths_after_furnishing()
+
+    def test_large_alternate_axis(self):
+        path = Path(__file__).resolve().parents[1] / "configs" / "indoor_office_large.yaml"
+        cfg = YAML(typ="safe").load(path)
+        scene = build_indoor_world(cfg, 1)
+        lo, hi = scene.bounds()
+        np.testing.assert_allclose(hi[:2]-lo[:2], cfg["layout"]["footprint_xy"])
+        self.assertTrue(any(r.kind == "corridor_wide" and r.size_xy[1] > r.size_xy[0]
+                            for r in scene.rooms))
+        for o in scene.openings:
+            self.assertAlmostEqual(np.linalg.norm(o.normal_xy), 1.)
+        self.scenes = [scene]
+        self.cfg = cfg
+        self.test_flight_paths_after_furnishing()
+        self.test_clearance_and_seeds()

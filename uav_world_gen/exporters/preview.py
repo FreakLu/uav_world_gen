@@ -10,7 +10,8 @@ from uav_world_gen.core import WorldScene
 
 WIDTH, HEIGHT = 1600, 1200
 VIEWS = ("01_topdown_cutaway", "02_iso_cutaway", "03_corridor_doorway",
-         "04_bar_slot_closeup", "05_desk_legs_tabletop", "06_wall_cabinets_3d")
+         "04_bar_slot_closeup", "05_desk_legs_tabletop", "06_wall_cabinets_3d",
+         "08_windows_and_people")
 COLORS = ("#bad9f2", "#e5cdee", "#f4dca7", "#bce4d8", "#f7bdb0",
           "#d6daed", "#a7c1c9", "#d7e9ae", "#f5c592", "#b5cfed")
 
@@ -63,28 +64,39 @@ def draw_connectivity_map(scene: WorldScene, path: Path):
     def project(x, y):
         return (680 + (x-cx)*scale, 710 - (y-cy)*scale)
 
+    compounds = {member: f"{g['shape']}{i+1}" for i, g in enumerate(
+        scene.metadata.get("compound_rooms", [])) for member in g["members"]}
+    rooms = {r.room_id: r for r in scene.rooms}
     for i, r in enumerate(scene.rooms):
         status = dark if r.room_id in reachable else "#d93839"
         draw.rectangle([project(r.x_min, r.y_max), project(r.x_max, r.y_min)], colors[r.kind], status, 3)
         x, y = project(*r.center_xy)
-        text = f"{i+1:02d}"
-        if min(r.size_xy) * scale > 87 and r.size_xy[0] * scale > 175:
+        text = compounds.get(r.room_id, f"{i+1:02d}")
+        if min(r.size_xy) * scale > 87 and r.size_xy[0] * scale > 200:
             text += "  " + r.kind.replace("_", " ").title()
         if r.size_xy[0] > r.size_xy[1] and r.size_xy[1] * scale < 64:
             x -= 32
         else:
             y -= 20
         draw.text((x, y), text, status, small, anchor="mm")
-    accents = {"doorway": "#008449", "bar_slot": "#e76500"}
+    accents = {"doorway": "#008449", "bar_slot": "#e76500",
+               "window_slot": "#0475ee", "high_transom": "#8b28bd"}
     for o in scene.openings:
         x, y = o.center[:2]
         dx, dy = np.array([-o.normal_xy[1], o.normal_xy[0]]) * o.width / 2
         ends = [project(x-dx, y-dy), project(x+dx, y+dy)]
-        draw.line(ends, "white", 15)
+        if o.kind == "passage":
+            draw.line(ends, colors[rooms[o.room_a].kind], round(10+scale*.16))
+            continue
+        draw.line(ends, "white", 13)
         draw.line(ends, accents.get(o.kind, dark), 9)
+    people = [m for m in scene.meshes if m.category == "people"]
+    for person in people:
+        u, v = project(*person.vertices[:, :2].mean(0))
+        draw.ellipse((u-4, v-4, u+4, v+4), "#97264c", "white", 1)
     for x, y, _ in scene.seed_points_xyz:
         u, v = project(x, y)
-        draw.ellipse((u-7, v-7, u+7, v+7), "#2343af", "white", 2)
+        draw.ellipse((u-5, v-5, u+5, v+5), "#2343af", "white", 2)
     x = 1360
     ok = len(reachable) == len(scene.rooms)
     draw.text((x, 170), "REACHABILITY", dark, label)
@@ -92,18 +104,21 @@ def draw_connectivity_map(scene: WorldScene, path: Path):
     draw.text((x, 214), status, "#087051" if ok else "#d93839", label)
     draw.text((x, 306), "SPACES", dark, label)
     for i, kind in enumerate(kinds):
-        y = 365 + i * min(54, 530 // len(kinds))
+        y = 356 + i * min(46, 465 // len(kinds))
         draw.rectangle((x, y, x+32, y+24), colors[kind], dark)
         draw.text((x+54, y+12), kind.replace("_", " ").title(), dark, small, anchor="lm")
-    draw.text((x, 952), "CONNECTIONS", dark, label)
+    draw.text((x, 852), "CONNECTIONS", dark, label)
     for i, (kind, color) in enumerate(accents.items()):
-        y = 1020 + i*56
+        y = 912 + i*47
         draw.line((x, y, x+36, y), color, 9)
         count = sum(o.kind == kind for o in scene.openings)
         draw.text((x+54, y), f"{kind.replace('_', ' ').title()}   {count}", dark, small, anchor="lm")
     draw.ellipse((x+10, 1124, x+26, 1140), "#2343af")
     draw.text((x+54, 1132), f"Seed points   {len(scene.seed_points_xyz)}", dark, small, anchor="lm")
-    draw.text((x, 1220), "Red outlines mark unreachable rooms", dark, small)
+    draw.ellipse((x+10, 1167, x+26, 1183), "#97264c")
+    draw.text((x+54, 1175), f"People   {len(people)}", dark, small, anchor="lm")
+    draw.text((x, 1220), "L / T labels group connected subrooms", dark, small)
+    draw.text((x, 1250), "Red outlines mark unreachable rooms", dark, small)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     image.save(path)
@@ -113,6 +128,30 @@ def draw_connectivity_map(scene: WorldScene, path: Path):
 def _candidates(scene, view):
     """Yield eye, subject, framing width and points to check for occlusion."""
     rooms = {r.room_id: r for r in scene.rooms}
+    if view == 6:
+        people = [m for m in scene.meshes if m.category == "people"]
+        for opening in scene.openings:
+            if opening.kind not in ("window_slot", "high_transom"):
+                continue
+            center = np.array(opening.center)
+            normal = np.array([*opening.normal_xy, 0.])
+            tangent = np.array([-normal[1], normal[0], 0.])
+            for person in people:
+                if person.metadata.get("room_id") not in (opening.room_a, opening.room_b):
+                    continue
+                head = person.vertices.mean(0)
+                head[2] = person.vertices[:, 2].max() - .18
+                side = (head-center) @ tangent
+                if abs(side) > 2.4 or abs((head-center) @ normal) > 2.5:
+                    continue
+                sign = 1 if person.metadata["room_id"] == opening.room_b else -1
+                for d in (3.1, 4.1, -2.6):
+                    eye = center + normal * d * sign - tangent * np.sign(side)*.65
+                    eye[2] = 1.52
+                    aim = center + tangent * side * .35
+                    aim[2] = .5 * center[2] + .56
+                    yield eye, aim, 5., [center, head, head-[0, 0, .58], center-.35*sign*normal]
+        return
     if view in (2, 3):
         for o in scene.openings:
             if o.kind != ("doorway" if view == 2 else "bar_slot"):
@@ -191,6 +230,14 @@ def _camera(scene, rays, view):
                 lamp = any("lamp" in m.metadata.get("asset_id", "") for m in props)
                 richness.append(len(props) + 3*open_legs + 2*lamp + min(2., np.ptp(x)))
             scores += .055 * np.repeat(richness, len(candidates) // len(desks))
+        if view == 6:
+            # Keep the person and the aperture in frame, including at oblique angles.
+            sight = forward / np.linalg.norm(forward, axis=1, keepdims=True)
+            angles = (vectors * sight[:, None]).sum(2) / np.linalg.norm(vectors, axis=2)
+            scores -= (angles.min(1) < .88) * .45
+            # Alternate sill-height and high openings across the preview set.
+            high = vectors[:, 0, 2] > .55
+            scores += .17 * (high == bool(scene.seed % 2))
         if view in (3, 5):
             # An oblique view shows the thickness of the opening or the floating cabinet.
             scores += .045 * np.min(np.abs(forward[:, :2]), axis=1)
@@ -304,7 +351,7 @@ def render_previews(scene: WorldScene, directory: Path):
                 # Light the far side so a pale wall beyond the slot does not match the lintel.
                 beyond = target + (target - eye) * .38
                 beyond[2] = 1.9
-                lights.add_point_light("reveal", [1., .94, .80], beyond, 2800000., 5.2, False)
+                lights.add_point_light("reveal", [1., .94, .80], beyond, 1350000., 5.2, False)
         image = renderer.render_to_image()
         if view == 3:
             lights.remove_light("reveal")

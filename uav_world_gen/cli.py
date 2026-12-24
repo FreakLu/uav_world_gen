@@ -1,6 +1,7 @@
 """Unified CLI entry point for uav_world_gen."""
 import argparse
 from pathlib import Path
+
 from ruamel.yaml import YAML
 
 from uav_world_gen.core import get_world, list_worlds
@@ -17,6 +18,7 @@ def main() -> None:
     gen.add_argument("--seed", type=int, default=None, help="Override random seed")
     gen.add_argument("--output", type=Path, default=None, help="Override output directory")
     gen.add_argument("--yopo-dataset", type=Path, default=None, help="Optional YOPO dataset output directory")
+    gen.add_argument("--no-glb", action="store_true", help="Skip both GLB files")
     gen.add_argument("--no-previews", action="store_true", help="Skip preview image rendering")
 
     args = parser.parse_args()
@@ -45,6 +47,7 @@ def main() -> None:
         cfg=cfg,
         render_previews=not args.no_previews,
         yopo_dataset_dir=args.yopo_dataset,
+        no_glb=args.no_glb,
     )
 
 

@@ -16,7 +16,8 @@ from uav_world_gen.core import OpeningMeta, PlacedMesh, RoomMeta, WorldScene
 from uav_world_gen.core.geometry import box_mesh
 from uav_world_gen.exporters import export_world
 from uav_world_gen.exporters.preview import VIEWS, _reachable, draw_connectivity_map, render_previews
-from uav_world_gen.exporters.yopo_dataset import export_yopo_dataset
+from uav_world_gen.exporters.sampling import KINDS, quotas
+from uav_world_gen.exporters.yopo_dataset import build_raycast_scene, export_yopo_dataset
 from uav_world_gen.worlds.indoor import build_indoor_world
 
 
@@ -116,3 +117,54 @@ class ExporterTest(unittest.TestCase):
                 self.assertGreaterEqual(image.width, 1280)
                 self.assertGreaterEqual(image.height, 720)
                 self.assertGreater(np.asarray(image).std(), 8)
+
+    def test_skip_glb_and_quotas(self):
+        export_world(self.scene, self.root, {}, render_previews=False, no_glb=True)
+        self.assertTrue((self.root / "scene_meta.json").exists())
+        self.assertFalse(list(self.root.glob("*.glb")))
+        weights = dict(zip(KINDS, [.30, .16, .16, .22, .16]))
+        self.assertEqual(list(quotas(dict(samples=80, sampling_weights=weights)).values()),
+                         [24, 13, 13, 17, 13])
+        with self.assertRaises(ValueError):
+            quotas({"sampling_weights": {"under_desk": -1}})
+
+    @unittest.skipUnless(importlib.util.find_spec("open3d"), "Requires Open3D")
+    def test_targeted_compact_dataset(self):
+        scene = build_indoor_world({"assets_dir": str(self.root)}, 0)
+        cfg = {"yopo_export": {"sampling_weights": dict.fromkeys(KINDS, 1),
+                               "samples": 15, "compact_xyz_ply": True, "safe_dist": .28},
+               "camera": {"width": 160, "height": 120, "fx": 96., "fy": 96., "cx": 80., "cy": 60.}}
+        report = export_yopo_dataset(scene, self.root, cfg)
+        self.assertLess(report["median_error_mm"], 30)
+        self.assertEqual(report["sampling_counts"], dict.fromkeys(KINDS, 3))
+        path = self.root / "pointcloud-0.ply"
+        with path.open("rb") as f:
+            header = f.read(256).split(b"end_header\n")[0]
+        self.assertIn(b"format binary_little_endian", header)
+        self.assertEqual(header.count(b"property float"), 3)
+        self.assertEqual(path.stat().st_size, len(header)+11+12*report["points"])
+        poses = np.loadtxt(self.root / "pose-0.csv", skiprows=1, delimiter=",")
+        distances = build_raycast_scene(scene).compute_distance(poses[:, :3].astype(np.float32)).numpy()
+        self.assertTrue((distances >= .28).all())
+        meshes = {m.name: m for m in scene.meshes}
+        openings = {o.opening_id: o for o in scene.openings}
+        for frame, pose in zip(report["frames"], poses):
+            key, name = frame["kind"], frame["target"]
+            np.testing.assert_allclose(pose[:3], frame["xyz"], atol=1e-5)
+            if key == "general_free":
+                self.assertGreaterEqual(pose[2], .55)
+            elif key == "opening_approach":
+                offset = np.asarray(openings[name].center) - pose[:3]
+                self.assertTrue(.6 <= np.linalg.norm(offset) <= 2.2)
+                self.assertAlmostEqual(offset[2], 0., places=5)
+                self.assertGreater(offset[:2] @ np.array([1-2*pose[6]**2, 2*pose[3]*pose[6]]), 0)
+            else:
+                lo, hi = meshes[name].vertices.min(0), meshes[name].vertices.max(0)
+                if key == "crowd_corridor":
+                    self.assertTrue(.6 <= np.linalg.norm(pose[:3]-(lo+hi)/2) <= 2.)
+                else:
+                    self.assertTrue(((pose[:2] >= lo[:2]) & (pose[:2] <= hi[:2])).all())
+                    if key == "under_desk":
+                        self.assertTrue(.22 <= pose[2] <= .58)
+                    else:
+                        self.assertTrue(.14 <= pose[2]-hi[2] <= .45)
