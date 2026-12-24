@@ -1,0 +1,226 @@
+import unittest
+from collections import Counter, deque
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import numpy as np
+
+from ruamel.yaml import YAML
+
+from uav_world_gen.core import get_world
+from uav_world_gen.core.geometry import aabb_overlaps_2d
+from uav_world_gen.worlds.indoor import build_indoor_world
+
+
+def mesh_limits(scene):
+    return (np.array([m.vertices.min(0) for m in scene.meshes]),
+            np.array([m.vertices.max(0) for m in scene.meshes]))
+
+
+def hits(lo, hi, minimum, maximum):
+    return np.flatnonzero(((lo < maximum - 1e-7) & (hi > minimum + 1e-7)).all(1))
+
+
+def center_clearance(mesh):
+    """Intersect a vertical line with triangle interiors, not just the desk's vertices."""
+    xy = (mesh.vertices.min(0) + mesh.vertices.max(0))[:2] / 2
+    a, b, c = mesh.vertices[mesh.triangles].transpose(1, 0, 2)
+    edges = np.stack((b[:, :2] - a[:, :2], c[:, :2] - a[:, :2]), axis=2)
+    valid = np.abs(np.linalg.det(edges)) > 1e-10
+    weights = np.linalg.solve(edges[valid], (xy - a[valid, :2])[:, :, None])[:, :, 0]
+    inside = (weights.min(1) >= -1e-7) & (weights.sum(1) <= 1.0000001)
+    z = a[valid, 2] + weights[:, 0] * (b-a)[valid, 2] + weights[:, 1] * (c-a)[valid, 2]
+    return z[inside].min()
+
+
+class IndoorTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        path = Path(__file__).resolve().parents[1] / "configs" / "indoor_office.yaml"
+        cls.cfg = YAML(typ="safe").load(path)
+        cls.scenes = [get_world("indoor")(cls.cfg, seed) for seed in range(3)]
+
+    def test_registry_and_reproducibility(self):
+        self.assertIs(get_world("indoor"), build_indoor_world)
+        topologies = set()
+        for seed, scene in enumerate(self.scenes):
+            repeat = build_indoor_world(self.cfg, seed)
+            self.assertEqual(scene.rooms, repeat.rooms)
+            self.assertEqual(scene.openings, repeat.openings)
+            self.assertEqual(scene.seed_points_xyz, repeat.seed_points_xyz)
+            self.assertEqual(len(scene.meshes), len(repeat.meshes))
+            for a, b in zip(scene.meshes, repeat.meshes):
+                self.assertEqual((a.name, a.metadata), (b.name, b.metadata))
+                self.assertTrue(np.array_equal(a.vertices, b.vertices))
+                self.assertTrue(np.array_equal(a.triangles, b.triangles))
+            ids = {r.room_id: i for i, r in enumerate(scene.rooms)}
+            topologies.add(tuple((ids[o.room_a], ids[o.room_b]) for o in scene.openings
+                                 if o.kind == "doorway"))
+        self.assertEqual(len(topologies), 3)
+
+    def test_connected_corridors(self):
+        for scene in self.scenes:
+            graph = {r.room_id: set() for r in scene.rooms}
+            for o in scene.openings:
+                if o.kind == "doorway":
+                    graph[o.room_a].add(o.room_b)
+                    graph[o.room_b].add(o.room_a)
+            visited = set()
+            queue = deque([scene.rooms[-1].room_id])
+            while queue:
+                node = queue.popleft()
+                if node not in visited:
+                    visited.add(node)
+                    queue.extend(graph[node] - visited)
+            self.assertEqual(visited, set(graph))
+            for kind, limits in self.cfg["layout"]["corridor_widths"].items():
+                short = kind == "short_len"
+                name = "corridor_short" if short else "corridor_" + kind
+                corridors = [r for r in scene.rooms if r.kind == name]
+                self.assertTrue(corridors)
+                for r in corridors:
+                    dimension = (max if short else min)(r.size_xy)
+                    self.assertTrue(limits[0] <= dimension <= limits[1])
+                    if short:
+                        exits = [o for o in scene.openings if o.room_a == r.room_id]
+                        self.assertEqual(len(exits), 1)
+                        self.assertFalse(exits[0].room_b.startswith("corridor"))
+                        self.assertAlmostEqual(abs(exits[0].center[1] - r.center_xy[1]),
+                                               (dimension + scene.metadata["wall_thickness"]) / 2)
+
+    def test_openings_and_suspended_geometry(self):
+        for scene in self.scenes:
+            lo, hi = mesh_limits(scene)
+            slots = [o for o in scene.openings if o.kind == "bar_slot"]
+            self.assertGreaterEqual(len(slots), self.cfg["layout"]["bar_pass_through"]["min_count"])
+            for o in scene.openings:
+                if o.kind == "doorway":
+                    self.assertTrue(1. <= o.width <= 1.35 and 2.1 <= o.z_max <= 2.25)
+                    self.assertEqual(o.z_min, 0)
+                else:
+                    self.assertGreaterEqual(o.width, 1.6)
+                    self.assertTrue(.95 <= o.z_min <= 1.08 and .9 <= o.z_max - o.z_min <= 1.15)
+                    for z in (o.z_min - .02, o.z_max + .02):
+                        point = np.array([*o.center[:2], z])
+                        self.assertTrue(hits(lo, hi, point - .001, point + .001).size)
+                half = np.array([.45 if n else o.width / 2 for n in o.normal_xy] +
+                                [(o.z_max - o.z_min) / 2])
+                self.assertEqual(hits(lo, hi, o.center - half, o.center + half).size, 0, o.opening_id)
+            categories = Counter(m.category for m in scene.meshes)
+            self.assertTrue(categories["wall_cabinet"] and categories["ceiling_fixture"])
+            self.assertEqual(categories["ceiling"], 1)
+            for i, m in enumerate(scene.meshes):
+                if m.category == "wall_cabinet":
+                    self.assertTrue(1.55 <= lo[i, 2] <= 1.95)
+                elif m.category == "ceiling_fixture":
+                    self.assertGreaterEqual(lo[i, 2], 2.45)
+                elif m.category == "ceiling":
+                    np.testing.assert_allclose((hi[i]-lo[i])[:2], self.cfg["layout"]["footprint_xy"])
+
+    def test_clearance_and_seeds(self):
+        for scene in self.scenes:
+            lo, hi = mesh_limits(scene)
+            for i, m in enumerate(scene.meshes):
+                self.assertEqual(hits(lo[:i], hi[:i], lo[i], hi[i]).size, 0, m.name)
+                if m.category in ("furniture", "tabletop", "clutter", "wall_cabinet"):
+                    xy = (*lo[i, :2], *hi[i, :2])
+                    self.assertFalse(aabb_overlaps_2d(xy, scene.keepout_boxes_xy), m.name)
+            self.assertEqual(len(scene.rooms), len(scene.seed_points_xyz))
+            for room, point in zip(scene.rooms, scene.seed_points_xyz):
+                x, y, z = point
+                self.assertTrue(room.x_min < x < room.x_max and room.y_min < y < room.y_max)
+                self.assertTrue(0 < z < room.z_ceil)
+                p = np.array(point)
+                self.assertEqual(hits(lo, hi, p-.28, p+.28).size, 0)
+
+    def test_flight_paths_after_furnishing(self):
+        # Independent of the opening graph. Inflate all obstacles and flood a horizontal slice.
+        step, radius = .10, self.cfg["yopo_export"]["safe_dist"]
+        for scene in self.scenes:
+            footprint = np.asarray(self.cfg["layout"]["footprint_xy"])
+            free = np.ones(np.ceil(footprint / step).astype(int) + 1, dtype=bool)
+            lo, hi = mesh_limits(scene)
+            for lower, upper in zip(lo - radius, hi + radius):
+                if lower[2] < 1.4 < upper[2]:
+                    a, b = np.maximum(0, np.ceil(lower[:2] / step).astype(int))
+                    c, d = np.floor(upper[:2] / step).astype(int)
+                    free[a:c+1, b:d+1] = False
+            points = [(round(x / step), round(y / step)) for x, y, _ in scene.seed_points_xyz]
+            queue = deque([points[0]])
+            visited = set()
+            while queue:
+                x, y = queue.popleft()
+                if not free[x, y] or (x, y) in visited:
+                    continue
+                visited.add((x, y))
+                queue.extend([(x-1, y), (x+1, y), (x, y-1), (x, y+1)])
+            self.assertTrue(set(points) <= visited)
+
+    def check_furniture(self, scene):
+        roles = Counter((m.metadata.get("room_id"), m.metadata.get("role")) for m in scene.meshes)
+        required = {"office_open": ("desk", "desk_chair", "shelf"), "meeting": ("meeting_table", "chair"),
+                    "lounge": ("sofa", "coffee_table", "armchair"), "storage": ("shelf", "crate"),
+                    "bar_lounge": ("bar_stool", "round_table", "countertop")}
+        self.assertTrue(set(required) <= {r.kind for r in scene.rooms})
+        for room in scene.rooms:
+            for role in required.get(room.kind, ()):
+                self.assertGreater(roles[room.room_id, role], 0, (room.room_id, role))
+            if room.kind == "bar_lounge":
+                self.assertIn(roles[room.room_id, "bar_stool"], range(2, 5))
+            if room.kind == "office_open":
+                self.assertEqual(roles[room.room_id, "desk"], roles[room.room_id, "desk_chair"])
+        by_name = {m.name: m for m in scene.meshes}
+        on_top = Counter(m.metadata.get("support") for m in scene.meshes)
+        for mesh in scene.meshes:
+            role = mesh.metadata.get("role")
+            if role == "desk":
+                self.assertGreaterEqual(center_clearance(mesh), self.cfg["furnishing"]["desk_clearance_min"])
+                self.assertIn(on_top[mesh.name], range(2, 6))
+            if role == "countertop":
+                self.assertIn(on_top[mesh.name], range(3, 7))
+            support = mesh.metadata.get("support")
+            if support:
+                base = by_name[support].vertices
+                self.assertAlmostEqual(mesh.vertices[:, 2].min(), base[:, 2].max())
+                self.assertTrue((mesh.vertices[:, :2] >= base.min(0)[:2]).all())
+                self.assertTrue((mesh.vertices[:, :2] <= base.max(0)[:2]).all())
+            if mesh.category == "clutter":
+                low, high = (.06, .28) if support else (.22, .65)
+                size = np.ptp(mesh.vertices, axis=0)
+                self.assertTrue(((size >= low) & (size <= high)).all())
+        assets = sum("asset_id" in m.metadata for m in scene.meshes)
+        unknown = sum(m.category == "clutter" for m in scene.meshes)
+        self.assertGreater(unknown, 0)
+        self.assertAlmostEqual(assets / (assets + unknown), .8, delta=.03)
+
+    def test_furniture_and_offline_fallback(self):
+        for scene in self.scenes:
+            self.check_furniture(scene)
+        with TemporaryDirectory() as empty:
+            self.check_furniture(build_indoor_world(dict(self.cfg, assets_dir=empty), 0))
+
+    def test_optional_features_and_ratios(self):
+        layout = dict(self.cfg["layout"], doorway={"open_leaf_prob": 0},
+                      ceiling_fixtures={"enabled": False}, wall_cabinets={"enabled": False},
+                      bar_pass_through={"enabled": False})
+        furnishing = dict(self.cfg["furnishing"], unknown_clutter_ratio=0, real_asset_ratio=1)
+        scene = build_indoor_world(dict(self.cfg, layout=layout, furnishing=furnishing), 1)
+        excluded = {"bar", "ceiling_fixture", "wall_cabinet", "door_leaf", "clutter"}
+        self.assertFalse(excluded & {m.category for m in scene.meshes})
+        self.assertTrue(all(o.kind == "doorway" for o in scene.openings))
+
+    def test_custom_counts_and_obstacle_mix(self):
+        layout = dict(self.cfg["layout"], bar_pass_through={"min_count": 3})
+        furnishing = dict(self.cfg["furnishing"], unknown_clutter_ratio=.1, real_asset_ratio=.9,
+                          tabletop_items_per_desk=[4, 4], bar_items_per_counter=[6, 6])
+        scene = build_indoor_world(dict(self.cfg, layout=layout, furnishing=furnishing), 2)
+        self.assertEqual(sum(o.kind == "bar_slot" for o in scene.openings), 3)
+        assets = sum("asset_id" in mesh.metadata for mesh in scene.meshes)
+        unknown = sum(mesh.category == "clutter" for mesh in scene.meshes)
+        self.assertAlmostEqual(unknown / (assets + unknown), .1, delta=.01)
+        counts = Counter(m.metadata.get("support") for m in scene.meshes)
+        for mesh in scene.meshes:
+            if mesh.metadata.get("role") == "desk":
+                self.assertEqual(counts[mesh.name], 4)
+            if mesh.metadata.get("role") == "countertop":
+                self.assertEqual(counts[mesh.name], 6)
