@@ -49,11 +49,27 @@ def build_features(scene: WorldScene, layout: dict, rng: Random) -> None:
                 xy = rect(1, x + offset, y, 1.35, .34) if horizontal else rect(0, y + offset, x, 1.35, .34)
                 block(scene, "ceiling_fixture", xy, max(2.45, height - rng.uniform(.12, .34)),
                       height, (.94, .92, .82), room_id=room.room_id)
+        baffles = layout.get("corridor_baffles", {})
+        if room.kind == "corridor_wide" and baffles.get("enabled", True):
+            density = baffles.get("density", .4)
+            for i in range(round(width * density / 5)):
+                for _ in range(25):
+                    reach = (length - .99) * rng.uniform(.35, .49)
+                    side = rng.choice((-1, 1))
+                    cx = rng.uniform(room.x_min + .6, room.x_max - .6)
+                    xy = rect(1, cx, y + side*(length-reach)/2, .16, reach)
+                    if not aabb_overlaps_2d(xy, scene.keepout_boxes_xy, .01):
+                        block(scene, "corridor_baffle", xy, 0, rng.uniform(1., 2.32), WALL,
+                              room_id=room.room_id)
+                        scene.keepout_boxes_xy.append(xy)
+                        break
         if hall or not cabinets.get("enabled", True):
             continue
 
         # Mount to either side wall. Keep the full doorway approach clear at all heights.
-        for side in rng.sample([-1, 1], 2):
+        installed = []
+        density = cabinets.get("density", 1.)
+        for side in rng.sample([-1, 1], 2) * round(length*density/3):
             w = rng.uniform(*cabinets.get("width_range", (.60, 1.40)))
             d = rng.uniform(*cabinets.get("depth_range", (.30, .55)))
             h = rng.uniform(*cabinets.get("height_range", (.55, .85)))
@@ -61,8 +77,9 @@ def build_features(scene: WorldScene, layout: dict, rng: Random) -> None:
             cx = x + side * (width - d) / 2
             cy = y + rng.uniform(-.32, .32) * (length - w)
             xy = rect(0, cy, cx, w, d)
-            if aabb_overlaps_2d(xy, scene.keepout_boxes_xy, .06):
+            if aabb_overlaps_2d(xy, scene.keepout_boxes_xy + installed, .06):
                 continue
             block(scene, "wall_cabinet", xy, z, z + h, (.72, .65, .54), room_id=room.room_id)
-            if rng.random() < .6:
+            installed.append(xy)
+            if len(installed) >= max(1, round(length*density/4)):
                 break

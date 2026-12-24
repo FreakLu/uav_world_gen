@@ -62,7 +62,7 @@ class IndoorTest(unittest.TestCase):
         for scene in self.scenes:
             graph = {r.room_id: set() for r in scene.rooms}
             for o in scene.openings:
-                if o.kind == "doorway":
+                if o.kind in ("doorway", "passage"):
                     graph[o.room_a].add(o.room_b)
                     graph[o.room_b].add(o.room_a)
             visited = set()
@@ -82,11 +82,34 @@ class IndoorTest(unittest.TestCase):
                     dimension = (max if short else min)(r.size_xy)
                     self.assertTrue(limits[0] <= dimension <= limits[1])
                     if short:
-                        exits = [o for o in scene.openings if o.room_a == r.room_id]
+                        exits = [o for o in scene.openings if o.room_a == r.room_id and o.kind == "doorway"]
                         self.assertEqual(len(exits), 1)
                         self.assertFalse(exits[0].room_b.startswith("corridor"))
                         self.assertAlmostEqual(abs(exits[0].center[1] - r.center_xy[1]),
                                                (dimension + scene.metadata["wall_thickness"]) / 2)
+
+    def test_irregular_topology(self):
+        for scene in self.scenes:
+            rooms = {r.room_id: r for r in scene.rooms}
+            groups = scene.metadata["compound_rooms"]
+            self.assertTrue({"L", "T"} <= {g["shape"] for g in groups})
+            halls = {k for k, r in rooms.items() if r.kind.startswith("corridor")}
+            links = [o for o in scene.openings if o.kind == "passage"]
+            self.assertGreaterEqual(sum({o.room_a, o.room_b} <= halls for o in links), len(halls))
+            for group in groups:
+                head, stem = (rooms[k] for k in group["members"])
+                self.assertGreater(head.size_xy[0], stem.size_xy[0])
+                if group["shape"] == "T":
+                    self.assertTrue(head.x_min < stem.x_min < stem.x_max < head.x_max)
+                opening = next(o for o in links if {o.room_a, o.room_b} == set(group["members"]))
+                self.assertAlmostEqual(opening.width, stem.size_xy[0])
+            elbows = [r for r in rooms.values() if r.kind == "corridor_elbow"]
+            self.assertGreaterEqual(len(elbows), 4)
+            for r in elbows:
+                normals = {abs(o.normal_xy[0]) for o in links if r.room_id in (o.room_a, o.room_b)}
+                self.assertEqual(normals, {0, 1})
+            self.assertTrue(any(m.category == "corridor_baffle" for m in scene.meshes))
+            self.assertTrue({"window_slot", "high_transom"} <= {o.kind for o in scene.openings})
 
     def test_openings_and_suspended_geometry(self):
         for scene in self.scenes:
@@ -97,6 +120,15 @@ class IndoorTest(unittest.TestCase):
                 if o.kind == "doorway":
                     self.assertTrue(1. <= o.width <= 1.35 and 2.1 <= o.z_max <= 2.25)
                     self.assertEqual(o.z_min, 0)
+                elif o.kind == "passage":
+                    self.assertGreaterEqual(o.width, .95)
+                    continue
+                elif o.kind == "window_slot":
+                    self.assertTrue(1.05 <= o.width <= 1.85 and .92 <= o.z_min <= 1.15)
+                    self.assertTrue(.95 <= o.z_max - o.z_min <= 1.20)
+                elif o.kind == "high_transom":
+                    self.assertTrue(1 <= o.width <= 1.75 and 1.85 <= o.z_min <= 2.08)
+                    self.assertTrue(.72 <= o.z_max - o.z_min <= .92)
                 else:
                     self.assertGreaterEqual(o.width, 1.6)
                     self.assertTrue(.95 <= o.z_min <= 1.08 and .9 <= o.z_max - o.z_min <= 1.15)
@@ -202,12 +234,12 @@ class IndoorTest(unittest.TestCase):
     def test_optional_features_and_ratios(self):
         layout = dict(self.cfg["layout"], doorway={"open_leaf_prob": 0},
                       ceiling_fixtures={"enabled": False}, wall_cabinets={"enabled": False},
-                      bar_pass_through={"enabled": False})
+                      bar_pass_through={"enabled": False}, wall_openings={"enabled": False})
         furnishing = dict(self.cfg["furnishing"], unknown_clutter_ratio=0, real_asset_ratio=1)
         scene = build_indoor_world(dict(self.cfg, layout=layout, furnishing=furnishing), 1)
         excluded = {"bar", "ceiling_fixture", "wall_cabinet", "door_leaf", "clutter"}
         self.assertFalse(excluded & {m.category for m in scene.meshes})
-        self.assertTrue(all(o.kind == "doorway" for o in scene.openings))
+        self.assertTrue(all(o.kind in ("passage", "doorway") for o in scene.openings))
 
     def test_custom_counts_and_obstacle_mix(self):
         layout = dict(self.cfg["layout"], bar_pass_through={"min_count": 3})
