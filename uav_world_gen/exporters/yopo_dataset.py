@@ -1,4 +1,4 @@
-"""YOPO poses use camera forward/left/up axes in NWU. PNGs store axial depth in mm."""
+"""YOPO poses use forward/left/up axes in NWU. PNGs store normalized axial depth."""
 import csv
 import json
 from collections import Counter
@@ -85,14 +85,17 @@ def sample_poses(scene, rays, settings, rng):
     return poses
 
 
+def _encode_depth(depth, limit):
+    """Positive infinity from missed rays saturates at the camera range."""
+    return np.rint(np.clip(depth, 0.0, limit) * (65535.0 / limit)).astype(np.uint16)
+
+
 def _write_depths(directory, index, rays, positions, camera):
     from PIL import Image
     from scipy.spatial.transform import Rotation
 
     w, h = camera["width"], camera["height"]
     limit = camera["max_depth"]
-    if not 0 < limit <= 65.535:
-        raise ValueError("max_depth must fit uint16 millimetres")
     v, u = np.indices((h, w), dtype=np.float32)
     # Do not unit-normalize. A ray parameter of one is one metre along optical Z.
     directions = np.stack((np.ones_like(u), (camera["cx"] - u) / camera["fx"],
@@ -109,9 +112,8 @@ def _write_depths(directory, index, rays, positions, camera):
             batch[:, :, :3] = position
             batch[:, :, 3:] = directions @ rot.as_matrix().astype(np.float32).T
             depth = rays.cast_rays(batch)["t_hit"].numpy()
-            valid = (depth > 0) & (depth <= limit)
-            mm = np.rint(np.where(valid, depth, 0) * 1000).astype(np.uint16)
-            Image.fromarray(mm).save(directory / str(index) / f"img_{i}.png")
+            raw = _encode_depth(depth, limit)
+            Image.fromarray(raw).save(directory / str(index) / f"img_{i}.png")
 
 
 def check_alignment(directory, index, camera):
@@ -124,17 +126,19 @@ def check_alignment(directory, index, camera):
     cloud = o3d.io.read_point_cloud(str(directory / f"pointcloud-{index}.ply"))
     tree = cKDTree(np.asarray(cloud.points))
     poses = np.loadtxt(directory / f"pose-{index}.csv", delimiter=",", skiprows=1, ndmin=2)
+    limit = camera["max_depth"]
     errors = []
     for i in np.unique(np.linspace(0, len(poses)-1, min(16, len(poses)), dtype=int)):
         pose = poses[i]
         with Image.open(directory / str(index) / f"img_{i}.png") as image:
-            depth = np.asarray(image, dtype=float) / 1000
-        v, u = np.nonzero(depth)
+            raw = np.asarray(image, dtype=np.uint16)
+        # Saturated rays carry no surface location for the nearest-neighbour test.
+        v, u = np.nonzero((raw > 0) & (raw < 65535))
         if not len(v):
             continue
         stride = max(1, len(v) // 4096)
         v, u = v[::stride], u[::stride]
-        z = depth[v, u]
+        z = raw[v, u] * (limit / 65535.0)
         local = np.column_stack((z, -(u - camera["cx"]) * z / camera["fx"],
                                  -(v - camera["cy"]) * z / camera["fy"]))
         world = Rotation.from_quat(pose[[4, 5, 6, 3]]).apply(local) + pose[:3]
@@ -151,6 +155,9 @@ def export_yopo_dataset(scene: WorldScene, directory: Path, cfg: dict) -> dict:
     camera = dict(width=640, height=480, fx=385.8895263671875, fy=385.8895263671875,
                   cx=325.74346923828125, cy=235.4197235107422, max_depth=20.)
     camera.update(cfg.get("camera", {}))
+    limit = camera["max_depth"]
+    if not np.isfinite(limit) or limit <= 0:
+        raise ValueError("max_depth must be finite and positive")
     index = int(settings.get("index", 0))
     voxel = settings.get("voxel_size", .05)
     if index < 0 or voxel <= 0:
@@ -176,7 +183,8 @@ def export_yopo_dataset(scene: WorldScene, directory: Path, cfg: dict) -> dict:
     _write_depths(directory, index, rays, positions, camera)
     errors = check_alignment(directory, index, camera)
     median = float(np.median(errors))
-    report = dict(seed=scene.seed, index=index, samples=len(positions), camera=camera, depth_unit="mm",
+    report = dict(seed=scene.seed, index=index, samples=len(positions), camera=camera,
+                  depth_encoding="uint16_norm_0_max_depth", max_depth=limit,
                   voxel_size=voxel, points=len(cloud.points), pixels_checked=len(errors),
                   min_clearance_m=min(p.clearance for p in positions), median_error_m=median,
                   sampling_counts=Counter(p.kind for p in positions), compact_xyz_ply=compact,
@@ -184,7 +192,9 @@ def export_yopo_dataset(scene: WorldScene, directory: Path, cfg: dict) -> dict:
                   frames=[dict(kind=p.kind, target=p.target, xyz=p.position.tolist(),
                                clearance_m=p.clearance) for p in positions],
                   median_error_mm=1000 * median, passed=median < .03)
-    (directory / "export_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    payload = json.dumps(report, indent=2)
+    for filename in (f"export_report-{index}.json", "export_report.json"):
+        (directory / filename).write_text(payload, encoding="utf-8")
     if not report["passed"]:
         raise AssertionError(f"Depth/cloud alignment median {median:.5f} m exceeds the 0.03 m limit")
     print(f"YOPO {len(positions)} frames, median alignment error {1000*median:.2f} mm")

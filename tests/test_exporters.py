@@ -3,8 +3,10 @@ import importlib.util
 import json
 import os
 import struct
+import sys
 import tempfile
 import unittest
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,12 +14,15 @@ from PIL import Image
 
 import numpy as np
 
+from uav_world_gen.cli import main
 from uav_world_gen.core import OpeningMeta, PlacedMesh, RoomMeta, WorldScene
 from uav_world_gen.core.geometry import box_mesh
 from uav_world_gen.exporters import export_world
 from uav_world_gen.exporters.preview import VIEWS, _reachable, draw_connectivity_map, render_previews
 from uav_world_gen.exporters.sampling import KINDS, quotas
-from uav_world_gen.exporters.yopo_dataset import build_raycast_scene, export_yopo_dataset
+from uav_world_gen.exporters.yopo_dataset import (
+    _encode_depth, build_raycast_scene, check_alignment, export_yopo_dataset,
+)
 from uav_world_gen.worlds.indoor import build_indoor_world
 
 
@@ -83,6 +88,27 @@ class ExporterTest(unittest.TestCase):
         self.assertTrue((self.root / "previews/07_connectivity_map.png").is_file())
         self.assertTrue((self.root / "world.glb").is_file())
 
+    def test_yopo_depth_encoding(self):
+        depths = np.array([-1., 0., 1., 5., 10., 15., 20., 21., np.inf], dtype=np.float32)
+        raw = _encode_depth(depths, 20.)
+        self.assertEqual(raw.dtype, np.uint16)
+        np.testing.assert_array_equal(raw, [0, 0, 3277, 16384, 32768, 49151, 65535, 65535, 65535])
+        np.testing.assert_allclose(raw[1:7] / 65535., depths[1:7] / 20., atol=.5/65535)
+        self.assertEqual(_encode_depth(np.array([4.]), 8.)[0], 32768)
+
+    @unittest.skipUnless(importlib.util.find_spec("open3d"), "Requires Open3D")
+    def test_alignment_ignores_saturated_and_empty_pixels(self):
+        (self.root / "0").mkdir()
+        raw = np.array([[0, 32768, 65535]], dtype=np.uint16)
+        Image.fromarray(raw).save(self.root / "0/img_0.png")
+        (self.root / "pose-0.csv").write_text("px,py,pz,qw,qx,qy,qz\n0,0,0,1,0,0,0\n")
+        (self.root / "pointcloud-0.ply").write_text(
+            "ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\n"
+            "property float z\nend_header\n4 0 0\n")
+        errors = check_alignment(self.root, 0, dict(max_depth=8., fx=1., fy=1., cx=1., cy=0.))
+        self.assertEqual(len(errors), 1)
+        self.assertLess(errors[0], .0001)
+
     @unittest.skipUnless(importlib.util.find_spec("open3d"), "Requires Open3D")
     def test_yopo_round_trip(self):
         import open3d as o3d
@@ -90,6 +116,9 @@ class ExporterTest(unittest.TestCase):
         cfg = {"yopo_export": {"samples": 5, "index": 2, "safe_dist": .28, "voxel_size": .05}}
         report = export_yopo_dataset(self.scene, self.root, cfg)
         self.assertEqual(report, json.loads((self.root / "export_report.json").read_text()))
+        self.assertEqual(report, json.loads((self.root / "export_report-2.json").read_text()))
+        self.assertEqual(report["depth_encoding"], "uint16_norm_0_max_depth")
+        self.assertEqual(report["max_depth"], 20.)
         self.assertLess(report["median_error_m"], .03)
         self.assertGreaterEqual(report["min_clearance_m"], .28)
         cloud = o3d.io.read_point_cloud(str(self.root / "pointcloud-2.ply"))
@@ -104,9 +133,54 @@ class ExporterTest(unittest.TestCase):
             self.assertFalse(1 <= x <= 2 and -.5 <= y <= .5 and z < 2)
             self.assertAlmostEqual(np.linalg.norm(quat), 1.)
             with Image.open(self.root / "2" / f"img_{i}.png") as image:
-                depth = np.asarray(image)
+                depth = np.asarray(image) / 65535.0 * report["max_depth"]
                 self.assertEqual(depth.shape, (480, 640))
-                self.assertTrue(280 <= depth.min() and depth.max() < 8000)
+                self.assertTrue(.28 <= depth.min() and depth.max() < 8.)
+
+    def _run_batch(self, *options):
+        def build(cfg, seed):
+            scene = deepcopy(self.scene)
+            scene.seed = seed
+            return scene
+
+        config = self.root / "fixture.yaml"
+        config.write_text("seed: 123\nyopo_export: {samples: 3, index: 99}\n"
+                          "camera: {width: 64, height: 48, fx: 40, fy: 40, cx: 32, cy: 24, max_depth: 8}\n")
+        argv = ["cli", "generate-yopo", "--config", str(config), "--output", str(self.root), *options]
+        with patch.object(sys, "argv", argv), patch("uav_world_gen.cli.get_world", return_value=build):
+            main()
+        return json.loads((self.root / "dataset_summary.json").read_text())
+
+    def test_generate_yopo_defaults_and_visuals(self):
+        with patch("uav_world_gen.exporters.export_world") as export:
+            export.return_value = dict(seed=0, index=0, samples=3)
+            summary = self._run_batch("--previews", "--glb")
+            export.assert_called_once()
+            args, kwargs = export.call_args
+            self.assertEqual(args[0].seed, 0)
+            self.assertEqual(args[1], self.root / "visuals/0")
+            self.assertEqual(args[2]["yopo_export"], dict(index=0, samples=3))
+            self.assertTrue(kwargs["render_previews"])
+            self.assertFalse(kwargs["no_glb"])
+            self.assertEqual(summary["num_maps"], 1)
+            self.assertEqual(summary["total_samples"], 3)
+
+    @unittest.skipUnless(importlib.util.find_spec("open3d"), "Requires Open3D")
+    def test_generate_yopo_batch(self):
+        summary = self._run_batch("--num-maps", "2", "--start-index", "7", "--start-seed", "42",
+                                  "--samples", "2")
+        self.assertEqual(summary["total_samples"], 4)
+        self.assertEqual([(m["index"], m["seed"]) for m in summary["maps"]], [(7, 42), (8, 43)])
+        self.assertFalse((self.root / "visuals").exists())
+        for index in (7, 8):
+            self.assertTrue((self.root / f"pointcloud-{index}.ply").is_file())
+            self.assertEqual(len((self.root / f"pose-{index}.csv").read_text().splitlines()), 3)
+            self.assertEqual(len(list((self.root / str(index)).glob("img_*.png"))), 2)
+            report = json.loads((self.root / f"export_report-{index}.json").read_text())
+            self.assertEqual(report["index"], index)
+            self.assertEqual(report["max_depth"], 8)
+            self.assertLess(report["median_error_mm"], 30)
+        self.assertEqual(json.loads((self.root / "export_report.json").read_text())["index"], 8)
 
     @unittest.skipUnless(os.environ.get("UAV_TEST_EGL") == "1", "Requires a working EGL device")
     def test_gpu_semantic_previews(self):

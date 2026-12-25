@@ -47,15 +47,14 @@ python3 -m unittest discover -s tests
 在仓库根目录运行。连通图需要 Pillow，三维预览需要 Open3D 和可用的离屏渲染设备。Linux 无桌面环境使用 EGL。YOPO 导出需要 Open3D、SciPy 和 Pillow，不依赖预览渲染器。
 
 ```bash
-# 3080 工作站。用临时配置将种子 0 的训练数据缩减到 40 帧。
+# 3080 工作站。生成两张地图，每张 40 帧。
 cd ~/Projects/uav_world_gen
 export EGL_PLATFORM=surfaceless
 PYTHON=~/miniconda3/envs/yopo/bin/python
-mkdir -p outputs
-sed 's/samples: 2000/samples: 40/' configs/indoor_office.yaml > outputs/smoke.yaml
-"$PYTHON" -m uav_world_gen.cli generate --config outputs/smoke.yaml \
-  --seed 0 --output outputs/indoor_office_seed0 --yopo-dataset outputs/yopo_smoke_seed0
+"$PYTHON" -m uav_world_gen.cli generate-yopo --config configs/indoor_office.yaml \
+  --output outputs/yopo_normalized --num-maps 2 --start-seed 10 --start-index 0 --samples 40
 
+# 单独导出场景和预览
 for seed in 1 2; do
   "$PYTHON" -m uav_world_gen.cli generate --config configs/indoor_office.yaml \
     --seed "$seed" --output "outputs/indoor_office_seed$seed"
@@ -65,18 +64,23 @@ done
 UAV_TEST_EGL=1 "$PYTHON" -m unittest discover -s tests
 ```
 
-每个种子使用单独的 `--output` 目录。该目录含完整的 `world.glb`、去掉 `ceiling` 的 `world_cutaway.glb` 和记录 NWU 米制边界、房间、开口、采样点与网格计数的 `scene_meta.json`。GLB 使用 glTF 的 Y 向上坐标。
+`generate-yopo` 需要 `--config` 和 `--output`。默认生成 1 张地图，起始种子和地图编号均为 0。每生成一张地图，种子和编号各加 1。上例将种子 10、11 分别写为地图 0、1。`--samples` 只覆盖本次每张地图的帧数，省略时沿用 `yopo_export.samples`。默认跳过预览和 GLB，按需添加 `--previews` 或 `--glb`，可视化文件与场景元数据按地图存到 `visuals/{k}/`。
+
+`generate` 为每个种子使用单独的 `--output` 目录。该目录含完整的 `world.glb`、去掉 `ceiling` 的 `world_cutaway.glb` 和记录 NWU 米制边界、房间、开口、采样点与网格计数的 `scene_meta.json`。GLB 使用 glTF 的 Y 向上坐标。
 
 `previews/` 中 01、02 为正俯视和轴测剖切，03 至 06 保留天花板，分别查看走廊门洞、吧台缝、工位和吊柜。缺少对应语义时使用场景采样点或全景机位。07 为连通图，绿线表示门洞，橙线表示吧台缝，蓝点表示采样点，红框表示从首个房间不可达。未安装 Open3D 时仍可导出 GLB、元数据和连通图。加 `--no-previews` 跳过全部预览。
 
 ### YOPO 数据格式
 
-使用独立的 `--yopo-dataset` 目录，避免混入其他批次的旧帧。配置项 `yopo_export.samples` 控制帧数，`yopo_export.index` 指定地图编号 k，默认为 0。图像从 0 编号。
+`generate-yopo` 直接向 `--output` 写入训练数据。单场景 `generate` 仍可通过 `--yopo-dataset` 指定训练目录，此时地图编号 k 取自 `yopo_export.index`，默认为 0。每张地图的图像从 0 编号。请使用新目录或未使用的地图编号，避免旧帧混入。
 
 - `pointcloud-{k}.ply` 为全部网格表面的米制点云，默认体素边长 0.05 m。
 - `pose-{k}.csv` 按 `px,py,pz,qw,qx,qy,qz` 存储位置与四元数。旋转将相机前、左、上轴变换到世界 NWU 坐标系。
-- `{k}/img_{i}.png` 为 16 位单通道光轴深度，单位毫米。未命中或超过 `camera.max_depth` 的像素为 0。默认使用配置中的 640×480 D435if 内参。
-- `export_report.json` 记录采样帧数、相机内参、最小表面距离与对齐误差。导出器回读 PLY、CSV 和最多 16 帧 PNG，将有效像素反投影到世界坐标系。最近邻距离中位数达到或超过 30 mm 时导出报错。
+- `{k}/img_{i}.png` 为 16 位单通道归一化光轴深度，默认使用 640×480 D435if 内参。`raw / 65535.0` 得到训练输入，乘以 `camera.max_depth` 得到米制深度。默认量程 20 m，10 m 编为 32768。未命中、正无穷和达到或超过量程的像素均为 65535。
+- `export_report-{k}.json` 保留每张地图的报告。`export_report.json` 与最新一张地图的报告一致。报告包含 `depth_encoding`（`uint16_norm_0_max_depth`）、`max_depth`（米）、帧数、内参、最小表面距离与对齐误差。自检回读 PLY、CSV 和最多 16 帧 PNG，排除 0 和 65535 后反投影。最近邻距离中位数达到或超过 30 mm 时导出报错。
+- `dataset_summary.json` 在 `generate-yopo` 成功结束后汇总本次批次的地图数、总帧数及每张地图的编号、种子和验证结果。逐帧信息保存在对应的编号报告中。
+
+**旧数据兼容性**　早期版本直接存储毫米值，未命中记为 0。旧 PNG 请重新生成后再用于上述归一化训练流程，避免两种编码混用。
 
 ## V2 大场景与定向采样
 
@@ -87,13 +91,11 @@ UAV_TEST_EGL=1 "$PYTHON" -m unittest discover -s tests
 在已配置 EGL 的主机上生成大型预设及 80 帧样本可用以下命令。
 
 ```bash
-mkdir -p outputs
-sed 's/samples: 2000/samples: 80/' configs/indoor_office_large.yaml > outputs/smoke_v2.yaml
-python -m uav_world_gen.cli generate --config outputs/smoke_v2.yaml --seed 0 \
-  --output outputs/v2_large_seed0 --yopo-dataset outputs/yopo_v2_large_seed0
+python -m uav_world_gen.cli generate-yopo --config configs/indoor_office_large.yaml \
+  --output outputs/yopo_large_normalized --samples 80 --previews --glb
 ```
 
-批量生产可加 `--no-glb --no-previews`，保留场景元数据和指定的 YOPO 数据集。大预设启用 `compact_xyz_ply: true`，以小端二进制 float32 保存 XYZ，每点 12 字节。关闭时保留 Open3D 原有写法。
+批量生产时省略 `--glb` 和 `--previews` 即可。大预设启用 `compact_xyz_ply: true`，以小端二进制 float32 保存 XYZ，每点 12 字节。关闭时保留 Open3D 原有写法。
 
 `yopo_export.sampling_weights` 按相对权重分配整数帧数，未配置时全部采用常规自由空间采样。每类都要通过网格距离与内部占用检查。若无法满足指定配额，导出会报告缺少的目标类别。可在 `export_report.json` 查看 `sampling_counts`、逐帧目标、位姿位置、安全距离和 PLY 字节数。
 
