@@ -55,7 +55,7 @@ camera:
   fy: 385.8895263671875
   cx: 325.74346923828125
   cy: 235.4197235107422
-  max_depth: 20.0
+  max_depth: 10.0                  # 室内专用 0~10m 归一化，与 AgriYOPO --profile office 对齐
 
 yopo_export:
   voxel_size: 0.05                 # 5cm 精细表面点云（保留桌腿/椅腿/杯子/吧台缝）
